@@ -434,6 +434,16 @@ pub(super) fn finish_page(
                 );
             }
 
+            // Encodings are later read with `DataPageHeaderExt`, which assumes they
+            // are known; reject unknown ones here, where we can return an error.
+            for encoding in [
+                header.encoding,
+                header.definition_level_encoding,
+                header.repetition_level_encoding,
+            ] {
+                check_encoding(encoding)?;
+            }
+
             Ok(CompressedPage::Data(CompressedDataPage::new_read(
                 DataPageHeader::V1(header),
                 CowBuffer::Borrowed(data),
@@ -457,6 +467,8 @@ pub(super) fn finish_page(
                     Encoding::try_from(header.encoding).ok()
                 );
             }
+
+            check_encoding(header.encoding)?;
 
             Ok(CompressedPage::Data(CompressedDataPage::new_read(
                 DataPageHeader::V2(header),
@@ -496,4 +508,29 @@ pub(super) fn get_page_num_values(header: &ParquetPageHeader) -> ParquetResult<i
         },
         _ => 0,
     })
+}
+
+fn check_encoding(encoding: polars_parquet_format::Encoding) -> ParquetResult<()> {
+    Encoding::try_from(encoding).map(|_| ()).map_err(|_| {
+        ParquetError::not_supported(format!("page encoding {} is not supported", encoding.0))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use polars_parquet_format::Encoding as FormatEncoding;
+
+    use super::check_encoding;
+    use crate::parquet::error::ParquetError;
+
+    #[test]
+    fn unknown_page_encoding_is_an_error() {
+        assert!(check_encoding(FormatEncoding::PLAIN).is_ok());
+        assert!(check_encoding(FormatEncoding::RLE_DICTIONARY).is_ok());
+        // e.g. ALP (10), which this reader doesn't implement
+        assert!(matches!(
+            check_encoding(FormatEncoding(10)),
+            Err(ParquetError::FeatureNotSupported(_))
+        ));
+    }
 }

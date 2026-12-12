@@ -126,6 +126,8 @@ pub fn decode_dict_dispatch<B: AlignedBytes, D: IndexMapping<Output = B>>(
     validity: &mut BitmapBuilder,
     target: &mut Vec<B>,
 ) -> ParquetResult<()> {
+    check_page_bounds(values.len(), page_validity, filter.as_ref())?;
+
     if is_optional {
         append_validity(page_validity, filter.as_ref(), validity, values.len());
     }
@@ -151,6 +153,24 @@ pub fn decode_dict_dispatch<B: AlignedBytes, D: IndexMapping<Output = B>>(
         (Some(Filter::Predicate(_)), _) => unreachable!(),
     }?;
 
+    Ok(())
+}
+
+/// A corrupt page can claim more rows (in its header or definition levels) than
+/// it holds values for. Check that up front, since the decoders below slice by
+/// those counts and would panic.
+pub(crate) fn check_page_bounds(
+    num_values: usize,
+    page_validity: Option<&Bitmap>,
+    filter: Option<&Filter>,
+) -> ParquetResult<()> {
+    let num_rows = page_validity.map_or(num_values, |pv| pv.len());
+    let num_needed = page_validity.map_or(num_rows, |pv| pv.set_bits());
+    if num_values < num_needed || filter.is_some_and(|f| f.max_offset(num_rows) > num_rows) {
+        return Err(ParquetError::oos(
+            "Page contains fewer values than its header claims",
+        ));
+    }
     Ok(())
 }
 
@@ -293,4 +313,37 @@ fn optional_skip_whole_chunks(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use polars_arrow::bitmap::Bitmap;
+
+    use super::check_page_bounds;
+    use crate::read::Filter;
+
+    #[test]
+    fn page_bounds() {
+        // Required page: 4 values, no filter or a filter within the page.
+        assert!(check_page_bounds(4, None, None).is_ok());
+        assert!(check_page_bounds(4, None, Some(&Filter::new_ranged(1, 4))).is_ok());
+        // A row filter that reaches past the values the page holds.
+        assert!(check_page_bounds(4, None, Some(&Filter::new_ranged(0, 6))).is_err());
+        assert!(
+            check_page_bounds(
+                2,
+                None,
+                Some(&Filter::new_masked(Bitmap::new_with_value(true, 3)))
+            )
+            .is_err()
+        );
+
+        // Optional page: 4 rows, 3 of them valid.
+        let validity = Bitmap::from([true, false, true, true]);
+        assert!(check_page_bounds(3, Some(&validity), None).is_ok());
+        // Definition levels say 3 values are present but the page holds 2.
+        assert!(check_page_bounds(2, Some(&validity), None).is_err());
+        // A row filter past the page's 4 rows.
+        assert!(check_page_bounds(3, Some(&validity), Some(&Filter::new_ranged(0, 5))).is_err());
+    }
 }

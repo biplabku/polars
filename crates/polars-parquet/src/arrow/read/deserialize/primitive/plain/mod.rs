@@ -6,7 +6,9 @@ use polars_utils::vec::with_cast_mut_vec;
 use super::DecoderFunction;
 use crate::parquet::error::ParquetResult;
 use crate::parquet::types::NativeType as ParquetNativeType;
-use crate::read::deserialize::dictionary_encoded::{append_validity, constrain_page_validity};
+use crate::read::deserialize::dictionary_encoded::{
+    append_validity, check_page_bounds, constrain_page_validity,
+};
 use crate::read::deserialize::utils::array_chunks::ArrayChunks;
 use crate::read::deserialize::utils::freeze_validity;
 use crate::read::expr::SpecializedParquetColumnExpr;
@@ -178,6 +180,8 @@ pub fn decode_aligned_bytes_dispatch<B: AlignedBytes>(
     validity: &mut BitmapBuilder,
     target: &mut Vec<B>,
 ) -> ParquetResult<()> {
+    check_page_bounds(values.len(), page_validity, filter.as_ref())?;
+
     if is_optional {
         append_validity(page_validity, filter.as_ref(), validity, values.len());
     }

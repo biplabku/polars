@@ -4,7 +4,7 @@ use polars_arrow::array::{Array, DictionaryArray};
 use polars_arrow::bitmap::Bitmap;
 use polars_arrow::datatypes::Field;
 use polars_buffer::Buffer;
-use polars_error::PolarsResult;
+use polars_error::{PolarsResult, polars_ensure};
 use polars_parquet::read::{
     BasicDecompressor, ColumnChunkMetadata, Filter, PageReader, PhysicalType,
     column_iter_to_arrays, decode_dictionary_codes,
@@ -44,9 +44,16 @@ fn _mmap_single_column<'a>(
 ) -> PolarsResult<(&'a ColumnChunkMetadata, Buffer<u8>)> {
     let byte_range = meta.byte_range()?;
     let chunk = match store {
-        ColumnStore::Local(mem_slice) => mem_slice
-            .clone()
-            .sliced(byte_range.start as usize..byte_range.end as usize),
+        ColumnStore::Local(mem_slice) => {
+            polars_ensure!(
+                byte_range.end as usize <= mem_slice.len(),
+                ComputeError: "parquet: column chunk byte range {}..{} is beyond the end of the file ({} bytes)",
+                byte_range.start, byte_range.end, mem_slice.len()
+            );
+            mem_slice
+                .clone()
+                .sliced(byte_range.start as usize..byte_range.end as usize)
+        },
     };
     Ok((meta, chunk))
 }
